@@ -2655,9 +2655,12 @@ def self_test():
                                   stdout=subprocess.PIPE)
             before_list = listing(locked)
             count, kept = repoint_file(locked, ".lyrx", host, new, 0)
-            return (len(before_list) == 1
-                    and listing(locked) == before_list
-                    and listing(kept) == before_list)
+            after = (listing(locked), listing(kept))
+            if len(before_list) == 1 and after == (before_list, before_list):
+                return True
+            print("  access lists: before %s, after %s, backup %s"
+                  % ((before_list,) + after))
+            return False
 
         check(sys.platform != "win32" or icacls_round_trip(),
               "a project locked to one account is still locked after the rewrite, and so is its backup (read from icacls on Windows)  <-- pinned defect")
