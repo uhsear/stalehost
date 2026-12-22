@@ -2656,7 +2656,9 @@ def self_test():
             before_list = listing(locked)
             count, kept = repoint_file(locked, ".lyrx", host, new, 0)
             after = (listing(locked), listing(kept))
-            if len(before_list) == 1 and after == (before_list, before_list):
+            # "(I)" marks an inherited entry. A temp folder may add explicit ones.
+            if (before_list and "(I)" not in "".join(before_list)
+                    and after == (before_list, before_list)):
                 return True
             print("  access lists: before %s, after %s, backup %s"
                   % ((before_list,) + after))
