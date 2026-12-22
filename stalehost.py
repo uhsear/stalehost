@@ -2,8 +2,8 @@
 r"""Find every ArcGIS file on a workstation that still names the host you are retiring, and never call a tree clean that you could not finish reading.
 
 Point it at a machine and it walks the local fixed drives for .aprx, .lyrx,
-.sde and a short list of plain text types -- .py, .bat, .cmd, .ps1, .sql and
-.ini -- decides whether each one still names the old host as a whole token,
+.sde and a short list of plain text types -- .py, .pyt, .bat, .cmd, .ps1, .sql
+and .ini -- decides whether each one still names the old host as a whole token,
 and prints one line an operator can read in a fleet grid. Every way the scan can
 fall short -- a directory it could not enumerate, a project it could not open,
 a clock that ran out -- has its own counter and its own verdict. A tree that was
@@ -29,6 +29,8 @@ with an exit code built for a detect-and-remediate loop.
     python stalehost.py OLDHOST-1 --json
     python stalehost.py OLDHOST-1 --fail-on-sde
     python stalehost.py OLDHOST-1 --text-ext .txt,.config --fail-on-text
+    python stalehost.py OLDHOST-1 --also OLDHOST-2 --also 192.0.2.10
+    python stalehost.py OLDHOST-1 --odbc
     python stalehost.py OLDHOST-1 --to NEWHOST
     python stalehost.py OLDHOST-1 --to NEWHOST --apply
     python stalehost.py OLDHOST-1 --to NEWHOST --apply --passwords-stdin < logins.json
@@ -46,11 +48,12 @@ That is the opposite of a Win32 app detection rule, where exit 0 plus non-empty
 output means "found". Do not carry that habit here.
 
     exit 1 -- the device has remediable work, or cannot be proven not to:
-      1. a stale .aprx or .lyrx was found                     (STALE)
+      1. a stale .aprx or .lyrx was found, or with --odbc a
+         stale ODBC data source or SQL Server client alias    (STALE)
       2. the scan hit --max-seconds before finishing          (INCOMPLETE)
       3. a scan root could not be enumerated, or a .aprx, a
-         .lyrx or a text file could not be read, so the
-         device is unproven                                   (UNVERIFIED)
+         .lyrx, a text file or (with --odbc) a registry key
+         could not be read, so the device is unproven         (UNVERIFIED)
       4. the tool itself threw                                (ERROR)
 
     exit 0 -- nothing for the remediation to do:
@@ -136,11 +139,11 @@ INVENTORY_EXTENSIONS = (".sde",)
 # Plain text that names a host in a connection. A scheduled .py is the common
 # one: on a legacy automation share a large share of the scripts named the
 # retiring host, one of them ran nightly under Task Scheduler, and this
-# tool read none of them and printed CLEAN over scanned=0. The list is short on purpose -- these six
+# tool read none of them and printed CLEAN over scanned=0. The list is short on purpose -- these
 # are script and configuration types, where a host name is a connection rather
 # than prose. .txt is deliberately absent: a readme that mentions a server is
 # not a broken job. Add it, or anything else your fleet uses, with --text-ext.
-TEXT_EXTENSIONS = (".py", ".bat", ".cmd", ".ps1", ".sql", ".ini")
+TEXT_EXTENSIONS = (".py", ".pyt", ".bat", ".cmd", ".ps1", ".sql", ".ini")
 
 # The two buckets whose membership is fixed. The text bucket is composed per
 # run, because --text-ext extends it.
@@ -193,6 +196,12 @@ MAX_ENTRY_BYTES = 64 * 1024 * 1024
 # read when Pro is installed somewhere else.
 PRO_PYTHON = r"C:\Program Files\ArcGIS\Pro\bin\Python\envs\arcgispro-py3\python.exe"
 PRO_REGISTRY_KEY = r"SOFTWARE\ESRI\ArcGISPro"
+
+# Where --odbc looks. A driver keeps its settings as values of the data source's
+# key, and a password can be one of them, so only these values are read.
+ODBC_KEY = r"SOFTWARE\ODBC\ODBC.INI"
+ALIAS_KEY = r"SOFTWARE\Microsoft\MSSQLServer\Client\ConnectTo"
+ODBC_VALUES = ("server", "servername", "host", "hostname", "address", "dbq")
 
 # Remediation. Every file --apply replaces keeps its original beside it, under
 # this name plus a UTC time stamp. The tool never deletes a backup.
@@ -432,11 +441,11 @@ def verdict(walk, sde_is_work=False, text_is_work=False):
     be asserted directly rather than inferred from a scan.
     """
     fixable = walk.aprx + walk.lyrx
-    if fixable or (sde_is_work and walk.sde) or (text_is_work and walk.text):
+    if fixable or walk.odbc or (sde_is_work and walk.sde) or (text_is_work and walk.text):
         return STALE, 1
     if walk.timed_out:
         return INCOMPLETE, 1
-    if walk.root_failed:
+    if walk.root_failed or walk.unreadable_odbc:
         return UNVERIFIED, 1
     if walk.unreadable_fix:
         return UNVERIFIED, 1
@@ -660,6 +669,10 @@ def summary_line(state, host, walk, pro, text_exts=TEXT_EXTENSIONS):
     # Printed only when they changed the verdict, so the common case stays short.
     if walk.unreadable_fix or walk.unreadable_text:
         line += " unverified=%d" % (walk.unreadable_fix + walk.unreadable_text)
+    if walk.odbc is not None:
+        line += " odbc=%d" % len(walk.odbc)
+    if walk.unreadable_odbc:
+        line += " odbcunread=%d" % len(walk.unreadable_odbc)
     if walk.skipped_dirs:
         line += " skippeddirs=%d" % walk.skipped_dirs
     if walk.root_failed:
@@ -680,7 +693,8 @@ class Walk(object):
     def __init__(self, aprx=0, lyrx=0, sde=0, unreadable_fix=0,
                  unreadable_sde=0, root_failed=False, timed_out=False,
                  scanned=0, elapsed=0, samples=None, sde_samples=None,
-                 text=0, unreadable_text=0, text_samples=None, skipped_dirs=0):
+                 text=0, unreadable_text=0, text_samples=None, skipped_dirs=0,
+                 odbc=None, unreadable_odbc=()):
         self.aprx = aprx
         self.lyrx = lyrx
         self.sde = sde
@@ -696,6 +710,8 @@ class Walk(object):
         self.samples = [] if samples is None else samples
         self.sde_samples = [] if sde_samples is None else sde_samples
         self.text_samples = [] if text_samples is None else text_samples
+        self.odbc = odbc                        # None without --odbc
+        self.unreadable_odbc = list(unreadable_odbc)
 
     def to_dict(self, state, code, host, pro, text_exts=TEXT_EXTENSIONS):
         return {
@@ -2077,7 +2093,7 @@ def self_test():
         check("text=2" in text_line, "the text count is on the line")
         # The default bucket is written out, not joined from the constant. An
         # assertion built from the constant passes for any bucket it holds.
-        check(text_line.endswith(" textext=py,bat,cmd,ps1,sql,ini"),
+        check(text_line.endswith(" textext=py,pyt,bat,cmd,ps1,sql,ini"),
               "and the line names the extensions that were read, so a CLEAN says what it covered  <-- pinned defect")
         check(summary_line(CLEAN, host, Walk(), "yes",
                            (".py",)).endswith(" textext=py"),
@@ -3163,6 +3179,132 @@ def self_test():
 
         check(_pro_in_registry(importer=no_winreg) is False,
               "a host with no winreg module reports no Pro and does not raise")
+        class Key(tuple):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_exc):
+                return False
+
+        class Registry(object):
+            """winreg over a dict of {(hive, path, view): (values, subkeys)}."""
+            HKEY_LOCAL_MACHINE, HKEY_USERS = "HKLM", "HKU"
+            KEY_READ, KEY_WOW64_64KEY, KEY_WOW64_32KEY = 0, 64, 32
+
+            def __init__(self, keys):
+                self.keys = keys
+
+            def OpenKey(self, hive, path, _reserved, view):
+                found = self.keys.get((hive, path, view))
+                if found is None:
+                    raise FileNotFoundError(2, "absent")
+                if found == "denied":
+                    raise PermissionError(13, "Access is denied")
+                return Key(found)
+
+            def EnumValue(self, key, index):
+                if index >= len(key[0]):
+                    raise OSError("no more")
+                return key[0][index] + (1,)
+
+            def EnumKey(self, key, index):
+                names = ["S-1-5-9", "S-1-5-9_Classes"] if key == "HKU" \
+                    else key[1]
+                if index >= len(names):
+                    raise OSError("no more")
+                return names[index]
+
+        def odbc(keys, hosts=("OLDHOST-1", "OLDHOST-2")):
+            return scan_odbc(hosts, importer=lambda: Registry(keys))
+
+        reg = {("HKLM", ODBC_KEY, 64): ([], ["Payroll", "Fine"]),
+               ("HKLM", ODBC_KEY + "\\Payroll", 64): (
+                   [("Server", "OLDHOST-1\\GIS"), ("PWD", "OLDHOST-1-" + secret)],
+                   []),
+               ("HKLM", ODBC_KEY + "\\Fine", 64): ([("Server", decoy)], []),
+               ("HKLM", ODBC_KEY, 32): ([], ["Legacy"]),
+               ("HKLM", ODBC_KEY + "\\Legacy", 32): (
+                   [("ServerName", "oldhost-2:1521/orcl")], []),
+               ("HKLM", ALIAS_KEY, 32): (
+                   [("gisdb", "DBMSSOCN,oldhost-1.example.org,1433"),
+                    ("OLDHOST-2", "DBMSSOCN,NEWHOST,1433")], []),
+               ("HKU", "S-1-5-9\\" + ODBC_KEY, 64): ([], ["Mine"]),
+               ("HKU", "S-1-5-9\\" + ODBC_KEY + "\\Mine", 64): (
+                   [("SERVER", "OLDHOST-1")], []),
+               ("HKU", "S-1-5-9_Classes\\" + ALIAS_KEY, 64): (
+                   [("x", "DBMSSOCN,OLDHOST-1")], [])}
+        stale_odbc, unread_odbc = odbc(reg)
+        check(sorted(stale_odbc) == [
+            "system 32-bit ODBC Legacy [ServerName] names OLDHOST-2",
+            "system 32-bit SQL alias [gisdb] names OLDHOST-1",
+            "system 64-bit ODBC Payroll [Server] names OLDHOST-1",
+            "user S-1-5-9 ODBC Mine [SERVER] names OLDHOST-1"]
+              and unread_odbc == [],
+              "data sources and aliases are read in both registry views and "
+              "for a signed-in user  <-- pinned defect")
+        check(secret not in "".join(stale_odbc) and odbc(
+            {("HKLM", ODBC_KEY, 64): ([], ["A"]),
+             ("HKLM", ODBC_KEY + "\\A", 64): (
+                 [("PWD", "OLDHOST-1"), ("Description", "was OLDHOST-1")], [])})
+              == ([], []),
+              "a password or a description beside the server is never read"
+              "  <-- pinned defect")
+        denied = odbc({("HKLM", ODBC_KEY, 32): "denied"})
+        check(denied == ([], ["system 32-bit ODBC: Access is denied"]),
+              "a key that would not open is reported, not taken as empty"
+              "  <-- pinned defect")
+        check(odbc({}) == ([], []), "a device with no data source is clean")
+        check(scan_odbc([host], importer=no_winreg)[1]
+              == ["no Windows registry on this host"],
+              "a host with no registry was not checked, and says so")
+        check(verdict(Walk(odbc=["x"])) == (STALE, 1)
+              and verdict(Walk(odbc=[], unreadable_odbc=["x"]))
+              == (UNVERIFIED, 1) and verdict(Walk(odbc=[])) == (CLEAN, 0),
+              "a stale data source is work, and an unread key is unproven"
+              "  <-- pinned defect")
+
+        pair_tree = os.path.join(workdir, "pair_tree")
+        os.mkdir(pair_tree)
+        for name, text in (("a.pyt", b"db = 'OLDHOST-1'"),
+                           ("b.lyrx", b"SERVER=OLDHOST-2"),
+                           ("c.ini", b"h=OLDHOST-1\nk=OLDHOST-2"),
+                           ("d.sde", b"OLDHOST-2"), ("e.py", b"clean")):
+            _write(os.path.join(pair_tree, name), text)
+        code, out = run([host, "--path", pair_tree])
+        check(code == 0 and "text=2" in out and "a.pyt" in out,
+              "a Python toolbox is read without --text-ext  <-- pinned defect")
+        code, out = run([host, "--also", " OLDHOST-2 ", "--path", pair_tree])
+        check(code == 1 and "old=OLDHOST-1,OLDHOST-2 fix=1" in out
+              and "b.lyrx names OLDHOST-2" in out
+              and "c.ini names OLDHOST-1, OLDHOST-2" in out
+              and "d.sde names OLDHOST-2" in out,
+              "--also finds a second host in one walk and says which file "
+              "names which  <-- pinned defect")
+        code, out = run([host, "--also", "OLDHOST-2", "--path", pair_tree,
+                         "--json"])
+        both_report = json.loads(out)
+        check(both_report["alsoServers"] == ["OLDHOST-2"]
+              and len(both_report["namedBy"]) == 4
+              and "odbc" not in both_report,
+              "the JSON report lists the hosts for each file")
+        check(run([host, "--also", "OLDHOST-2", "--to", "NEWHOST", "--path",
+                   pair_tree])[0] == 64
+              and run([host, "--also", " ", "--path", pair_tree])[0] == 64,
+              "--also with --to, or with no name, is a usage error")
+        real_odbc = globals()["scan_odbc"]
+        globals()["scan_odbc"] = lambda hosts: (["one stale"], ["one unread"])
+        try:
+            code, out = run([host, "--odbc", "--path", pair_tree])
+            as_json = json.loads(run([host, "--odbc", "--json", "--path",
+                                      pair_tree])[1])
+        finally:
+            globals()["scan_odbc"] = real_odbc
+        check(code == 1 and " odbc=1 odbcunread=1 " in out
+              and "  dsn one stale" in out and "  unread one unread" in out
+              and as_json["odbc"] == ["one stale"]
+              and as_json["unreadableOdbc"] == ["one unread"],
+              "--odbc puts both lists in the line, the detail and the JSON")
+
         check(_windows_drive_type("C:\\", importer=no_ctypes) == 0,
               "a host with no ctypes reports an unknown drive type")
 
@@ -3282,6 +3424,66 @@ def self_test():
 USAGE_EXIT = 64
 
 
+def _enum(call, key):
+    """Every answer of winreg.EnumKey or EnumValue, which end in an OSError."""
+    out = []
+    while True:
+        try:
+            out.append(call(key, len(out)))
+        except OSError:
+            return out
+
+
+def scan_odbc(hosts, importer=_import_winreg):
+    """(stale entries, unread keys) of the ODBC data sources and SQL aliases.
+
+    A 32-bit program reads its own copy of the machine keys, so both are read.
+    The user keys are those of each user who is signed in now. An entry is
+    named by its key and value name. What the value holds is never returned.
+    """
+    try:
+        winreg = importer()
+    except ImportError:
+        return [], ["no Windows registry on this host"]
+    stale, unread = [], []
+    places = [("system 64-bit", winreg.HKEY_LOCAL_MACHINE, "",
+               winreg.KEY_WOW64_64KEY),
+              ("system 32-bit", winreg.HKEY_LOCAL_MACHINE, "",
+               winreg.KEY_WOW64_32KEY)]
+    places += [("user %s" % sid, winreg.HKEY_USERS, sid + "\\",
+                winreg.KEY_WOW64_64KEY)
+               for sid in _enum(winreg.EnumKey, winreg.HKEY_USERS)
+               if not sid.lower().endswith("_classes")]
+
+    def read(where, hive, path, view, only):
+        """The names of the subkeys. A value that names a host is recorded."""
+        try:
+            key = winreg.OpenKey(hive, path, 0, winreg.KEY_READ | view)
+        except FileNotFoundError:
+            return []
+        except OSError as exc:
+            unread.append("%s: %s" % (where, exc.strerror))
+            return []
+        with key:
+            for name, data, _kind in _enum(winreg.EnumValue, key):
+                if only and name.lower() not in only:
+                    continue
+                raw = ("%s" % (data,)).encode("utf-8", "replace")
+                found = [h for h in hosts if bytes_contain_host(raw, h)]
+                if found:
+                    stale.append("%s [%s] names %s" % (where, name,
+                                                       ", ".join(found)))
+            return _enum(winreg.EnumKey, key)
+
+    for label, hive, prefix, view in places:
+        read(label + " SQL alias", hive, prefix + ALIAS_KEY, view, ())
+        for dsn in read(label + " ODBC", hive, prefix + ODBC_KEY, view,
+                        ODBC_VALUES):
+            read("%s ODBC %s" % (label, dsn), hive,
+                 "%s%s\\%s" % (prefix, ODBC_KEY, dsn), view, ODBC_VALUES)
+    return stale, unread
+
+
 class _Parser(argparse.ArgumentParser):
     """argparse exits 2 on a bad argument. This tool documents 64 for that."""
 
@@ -3311,6 +3513,15 @@ def _parse(argv):
     parser.add_argument("--path", default=None,
                         help="scan this root only. The default is every local "
                              "fixed drive.")
+    parser.add_argument("--also", action="append", default=[],
+                        metavar="HOST",
+                        help="another host name or address being retired, "
+                             "found in the same walk. Repeatable. Not with "
+                             "--to, which replaces one host.")
+    parser.add_argument("--odbc", action="store_true",
+                        help="also read the ODBC data sources and the SQL "
+                             "Server client aliases in the registry. One that "
+                             "names the host sets exit 1.")
     parser.add_argument("--max-seconds", dest="max_seconds", type=int,
                         default=DEFAULT_MAX_SECONDS,
                         help="stop the walk after this many seconds and report "
@@ -3431,7 +3642,8 @@ def main(argv=None, stdin=None, arcpy_loader=None):
         return _worker_main(args, stdin, arcpy_loader or _load_arcpy)
 
     try:
-        host_needles(args.old_server)
+        for name in [args.old_server] + args.also:
+            host_needles(name)
     except ValueError as exc:
         print("error: %s. Give the host name being retired, for example "
               "OLDHOST-1." % exc, file=sys.stderr)
@@ -3445,6 +3657,18 @@ def main(argv=None, stdin=None, arcpy_loader=None):
         return 64
 
     host = args.old_server.strip()
+    hosts = [host] + [name.strip() for name in args.also]
+    if args.also and args.to is not None:
+        print("error: --also cannot be used with --to. Repoint one host at a "
+              "time.", file=sys.stderr)
+        return 64
+    named = {}
+
+    def matcher(path, extension, _host):
+        named[path] = [name for name in hosts if file_contains_host(
+            path, extension, name, text_exts)]
+        return bool(named[path])
+
     try:
         new, passwords = _remediation_args(args, stdin)
     except ValueError as exc:
@@ -3457,7 +3681,7 @@ def main(argv=None, stdin=None, arcpy_loader=None):
         hits = [] if new else None
         walk = scan_tree(roots, host, max_seconds=args.max_seconds,
                          include_temp=args.scan_temp, text_exts=text_exts,
-                         hits=hits)
+                         hits=hits, matcher=matcher if args.also else None)
         if new:
             rows = repoint_all(hits, host, new, args.apply, passwords,
                                args.pro_python, time.time(), WORKER_SCRIPT)
@@ -3467,6 +3691,8 @@ def main(argv=None, stdin=None, arcpy_loader=None):
             # is read again by the same matcher before it is called clean.
             walk = scan_tree(roots, host, max_seconds=args.max_seconds,
                              include_temp=args.scan_temp, text_exts=text_exts)
+        if args.odbc:
+            walk.odbc, walk.unreadable_odbc = scan_odbc(hosts)
     except Exception as exc:
         # Everything is caught here on purpose. A traceback on stderr and a
         # non-zero exit that means nothing in particular is how an unverified
@@ -3480,6 +3706,12 @@ def main(argv=None, stdin=None, arcpy_loader=None):
 
     if args.json:
         report = walk.to_dict(state, code, host, pro, text_exts)
+        if args.also:
+            report["alsoServers"] = hosts[1:]
+            report["namedBy"] = dict((p, n) for p, n in named.items() if n)
+        if args.odbc:
+            report["odbc"] = walk.odbc
+            report["unreadableOdbc"] = walk.unreadable_odbc
         if rows is not None:
             report["repoint"] = {"to": new, "apply": args.apply,
                                  "counts": repoint_counts(rows),
@@ -3487,16 +3719,25 @@ def main(argv=None, stdin=None, arcpy_loader=None):
         print(json.dumps(report, indent=2))
         return code
 
-    print(summary_line(state, host, walk, pro, text_exts))
+    def tagged(path):
+        """The sample path, and which hosts it names when there are several."""
+        return format_sample(path) + (" names %s" % ", ".join(named[path])
+                                      if args.also else "")
+
+    print(summary_line(state, ",".join(hosts), walk, pro, text_exts))
     # Paths only, never contents. Fixable hits first: those are the actionable
     # ones, and a console capture is short. Text next, because a text rewrite
     # needs no ArcGIS licence, and the .sde worklist last.
     for path in walk.samples:
-        print("  hit %s" % format_sample(path))
+        print("  hit %s" % tagged(path))
     for path in walk.text_samples:
-        print("  txt %s" % format_sample(path))
+        print("  txt %s" % tagged(path))
     for path in walk.sde_samples:
-        print("  sde %s" % format_sample(path))
+        print("  sde %s" % tagged(path))
+    for line in (walk.odbc or []):
+        print("  dsn %s" % line)
+    for line in walk.unreadable_odbc:
+        print("  unread %s" % line)
     if rows is not None:
         for line in repoint_lines(new, args.apply, rows):
             print(line)

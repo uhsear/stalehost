@@ -136,10 +136,10 @@ PASS  a unique prefix of --apply is refused by the parser, so --ap cannot write 
 PASS  there is no flag that takes a password  <-- pinned defect
 ...
 ----------------------------------------------------------------------
-351 assertions, 0 failed
+362 assertions, 0 failed
 ```
 
-The full run prints all 351 assertions. Each `...` line is where this block is cut.
+The full run prints all 362 assertions. Each `...` line is where this block is cut.
 
 ## Requirements
 
@@ -189,7 +189,9 @@ python stalehost.py OLDHOST-1 --to NEWHOST --path D:\GIS --apply --passwords-std
 | `--max-seconds` | 600 | Stop the walk after this many seconds and report `INCOMPLETE`. |
 | `--fail-on-sde` | off | Treat a stale `.sde` as remediable work, so it sets exit 1. |
 | `--fail-on-text` | off | Treat a stale text file as remediable work, so it sets exit 1. |
-| `--text-ext` | `py,bat,cmd,ps1,sql,ini` | Add extensions to the text bucket. Repeatable or comma separated. |
+| `--text-ext` | `py,pyt,bat,cmd,ps1,sql,ini` | Add extensions to the text bucket. Repeatable or comma separated. |
+| `--also` | none | Another host name or address being retired, found in the same walk. Repeatable. Not with `--to`, which replaces one host. |
+| `--odbc` | off | Also read the ODBC data sources and the SQL Server client aliases in the registry. One that names the host sets exit 1. |
 | `--scan-temp` | off | Include `AppData\Local\Temp`, which Pro fills with scratch connections. |
 | `--json` | off | Emit the result as JSON instead of the text line. |
 | `--to` | none | The host that replaces the old one. On its own it prints the plan and writes nothing. |
@@ -206,7 +208,7 @@ A scan of a small site tree:
 
 ```
 $ python stalehost.py OLDHOST-1 --path .
-STALE STALEHOST old=OLDHOST-1 fix=3 (aprx=1 lyrx=2) sde=2 text=0 scanned=8 unreadable=1 elapsed=0s pro=yes unverified=1 textext=py,bat,cmd,ps1,sql,ini
+STALE STALEHOST old=OLDHOST-1 fix=3 (aprx=1 lyrx=2) sde=2 text=0 scanned=8 unreadable=1 elapsed=0s pro=yes unverified=1 textext=py,pyt,bat,cmd,ps1,sql,ini
   hit .\projects\Parcels.lyrx
   hit .\projects\Wide.lyrx
   hit .\projects\Zoning.aprx
@@ -242,11 +244,26 @@ Four kinds of file, because those are the kinds that hold a server name a remedi
   format. On the files from ArcGIS Pro 3.6 that this was run against, the host name is stored as
   UTF-16LE with no byte order mark, at whatever offset the property set landed on. Derived and
   legacy files can carry an ASCII copy instead, so both are searched.
-- **Text**: `.py`, `.bat`, `.cmd`, `.ps1`, `.sql` and `.ini`, read as bytes so a UTF-16 script from
+- **Text**: `.py`, `.pyt`, `.bat`, `.cmd`, `.ps1`, `.sql` and `.ini`, read as bytes so a UTF-16 script from
   the PowerShell ISE is found too. `--text-ext` widens the list. Text is reported, and it is never
   rewritten.
 
 Everything else, `.mxd` included, is out of scope and is not counted as scanned.
+
+**ODBC data sources and SQL Server aliases**, with `--odbc`. A 32-bit program reads its own copy of
+the machine settings, so a data source can be right in one ODBC window and stale in the other. Both
+are read, and so are the settings of each user who is signed in:
+
+```
+STALE STALEHOST old=OLDHOST-1,OLDHOST-2 fix=0 (aprx=0 lyrx=0) sde=0 text=0 scanned=65 unreadable=0 elapsed=1s pro=yes odbc=2 textext=py,pyt,bat,cmd,ps1,sql,ini
+  dsn user S-1-5-21-... SQL alias [stalehost-check] names OLDHOST-2
+  dsn user S-1-5-21-... ODBC stalehost-check [Server] names OLDHOST-1
+```
+
+A data source can hold a password. Only the values that name a server or a file are read (`Server`,
+`ServerName`, `Host`, `HostName`, `Address`, `DBQ`), and what they hold is not printed. A key that
+does not open is listed as `unread` and the state is `UNVERIFIED`. Run it as an administrator or as
+SYSTEM, because an ordinary account cannot open the settings of other accounts.
 
 The raw bytes of a project saved by ArcGIS Pro 3.6 hold the host name in neither ASCII nor UTF-16LE,
 and the scan still finds it. The second run searches for `OLDHOST`, which is `OLDHOST-1` without its
@@ -254,11 +271,11 @@ last two characters. A hyphen continues a token, so the name in the project is n
 
 ```
 $ python stalehost.py OLDHOST-1 --path .
-STALE STALEHOST old=OLDHOST-1 fix=1 (aprx=1 lyrx=0) sde=0 text=0 scanned=1 unreadable=0 elapsed=0s pro=yes textext=py,bat,cmd,ps1,sql,ini
+STALE STALEHOST old=OLDHOST-1 fix=1 (aprx=1 lyrx=0) sde=0 text=0 scanned=1 unreadable=0 elapsed=0s pro=yes textext=py,pyt,bat,cmd,ps1,sql,ini
   hit .\Project.aprx
 
 $ python stalehost.py OLDHOST --path .
-CLEAN STALEHOST old=OLDHOST fix=0 (aprx=0 lyrx=0) sde=0 text=0 scanned=1 unreadable=0 elapsed=0s pro=yes textext=py,bat,cmd,ps1,sql,ini
+CLEAN STALEHOST old=OLDHOST fix=0 (aprx=0 lyrx=0) sde=0 text=0 scanned=1 unreadable=0 elapsed=0s pro=yes textext=py,pyt,bat,cmd,ps1,sql,ini
 ```
 
 **The host name is matched as a whole token.** The character on either side must not be a letter, a
@@ -363,7 +380,7 @@ layer's database as the `NEWHOST` path:
 
 ```
 $ python stalehost.py OLDHOST-1 --path . --to NEWHOST
-STALE STALEHOST old=OLDHOST-1 fix=2 (aprx=1 lyrx=1) sde=0 text=0 scanned=3 unreadable=0 elapsed=0s pro=yes textext=py,bat,cmd,ps1,sql,ini
+STALE STALEHOST old=OLDHOST-1 fix=2 (aprx=1 lyrx=1) sde=0 text=0 scanned=3 unreadable=0 elapsed=0s pro=yes textext=py,pyt,bat,cmd,ps1,sql,ini
   hit .\maps\Parcels.lyrx
   hit .\maps\Project.aprx
   repoint to=NEWHOST mode=plan failed=0 fixed=0 would=2 declined=0 needs-password=0 left=0
@@ -372,14 +389,14 @@ STALE STALEHOST old=OLDHOST-1 fix=2 (aprx=1 lyrx=1) sde=0 text=0 scanned=3 unrea
 (exit 1)
 
 $ python stalehost.py OLDHOST-1 --path . --to NEWHOST --apply
-CLEAN STALEHOST old=OLDHOST-1 fix=0 (aprx=0 lyrx=0) sde=0 text=0 scanned=3 unreadable=0 elapsed=0s pro=yes textext=py,bat,cmd,ps1,sql,ini
+CLEAN STALEHOST old=OLDHOST-1 fix=0 (aprx=0 lyrx=0) sde=0 text=0 scanned=3 unreadable=0 elapsed=0s pro=yes textext=py,pyt,bat,cmd,ps1,sql,ini
   repoint to=NEWHOST mode=apply failed=0 fixed=2 would=0 declined=0 needs-password=0 left=0
   fixed .\maps\Parcels.lyrx -- 1 replacement(s)
   fixed .\maps\Project.aprx -- 1 replacement(s)
 (exit 0)
 
 $ python stalehost.py OLDHOST-1 --path . --to NEWHOST --apply
-CLEAN STALEHOST old=OLDHOST-1 fix=0 (aprx=0 lyrx=0) sde=0 text=0 scanned=3 unreadable=0 elapsed=0s pro=yes textext=py,bat,cmd,ps1,sql,ini
+CLEAN STALEHOST old=OLDHOST-1 fix=0 (aprx=0 lyrx=0) sde=0 text=0 scanned=3 unreadable=0 elapsed=0s pro=yes textext=py,pyt,bat,cmd,ps1,sql,ini
   repoint to=NEWHOST mode=apply failed=0 fixed=0 would=0 declined=0 needs-password=0 left=0
 (exit 0)
 
@@ -443,7 +460,7 @@ it does not set exit 1:
 
 ```
 $ python stalehost.py OLDHOST-1 --path .
-SDEONLY STALEHOST old=OLDHOST-1 fix=0 (aprx=0 lyrx=0) sde=1 text=0 scanned=1 unreadable=0 elapsed=0s pro=yes textext=py,bat,cmd,ps1,sql,ini
+SDEONLY STALEHOST old=OLDHOST-1 fix=0 (aprx=0 lyrx=0) sde=1 text=0 scanned=1 unreadable=0 elapsed=0s pro=yes textext=py,pyt,bat,cmd,ps1,sql,ini
   sde .\prod.sde
 ```
 
@@ -458,7 +475,7 @@ instead.
 
 ```
 $ python stalehost.py OLDHOST-1 --path . --fail-on-sde
-STALE STALEHOST old=OLDHOST-1 fix=0 (aprx=0 lyrx=0) sde=1 text=0 scanned=1 unreadable=0 elapsed=0s pro=yes textext=py,bat,cmd,ps1,sql,ini
+STALE STALEHOST old=OLDHOST-1 fix=0 (aprx=0 lyrx=0) sde=1 text=0 scanned=1 unreadable=0 elapsed=0s pro=yes textext=py,pyt,bat,cmd,ps1,sql,ini
   sde .\prod.sde
 ```
 
@@ -487,9 +504,9 @@ application detection rule:
 
 | State | Code | When |
 |---|---|---|
-| `STALE` | 1 | A stale `.aprx` or `.lyrx` was found, or `--fail-on-sde` and a stale `.sde`, or `--fail-on-text` and a stale text file. |
+| `STALE` | 1 | A stale `.aprx` or `.lyrx` was found, or `--odbc` and a stale data source or alias, or `--fail-on-sde` and a stale `.sde`, or `--fail-on-text` and a stale text file. |
 | `INCOMPLETE` | 1 | The walk hit `--max-seconds` before it finished. |
-| `UNVERIFIED` | 1 | A scan root would not enumerate, or a project or script would not open. |
+| `UNVERIFIED` | 1 | A scan root would not enumerate, or a project or script would not open, or `--odbc` and a registry key would not open. |
 | `ERROR` | 1 | The tool itself failed. The reason is on the line, as plain text even with `--json`. |
 | `TEXTONLY` | 0 | Stale text only. Nothing here rewrites text. |
 | `SDEONLY` | 0 | Stale `.sde` only. |
@@ -544,6 +561,12 @@ tolerate a line that is not JSON.
 
 ## Limits
 
+- `--odbc` does not read the settings of a user who is not signed in, file data sources (`.dsn`), or
+  the driver settings of other vendors outside `ODBC.INI`. Nothing repoints what it finds. An alias
+  that is named after the old host and points at the new one is not stale, and is not reported.
+  I ran it against a real user data source and a real user alias on Windows. The machine keys and
+  the refused key ran against a stand-in registry.
+- `--also` reads each file once for each host.
 - It reports what a file says, not what a database holds. A project on the new alias may still point
   at a table that was dropped last week.
 - **An `.aprx` rewrite rests on an undocumented format.** Esri's `ArcGISProject` page does not say that
@@ -698,15 +721,15 @@ tolerate a line that is not JSON.
   replaces the first one on the row. The original file is untouched in every path.
 - A password object nested too deeply to parse exits 64 with the same generic message as any other
   bad stdin.
-- Coverage. `coverage run --branch stalehost.py --self-test` reports 100% on Windows (1735
-  statements, 340 branches). On Linux it reports 99% (16 statements missed, at the import of `winreg`,
+- Coverage. `coverage run --branch stalehost.py --self-test` reports 99% on Windows (1866
+  statements, 380 branches). The two missed statements are in the self-test. On Linux it reports 99% (16 statements missed, at the import of `winreg`,
   the success path of the Windows registry read, and the body of the `icacls` round trip, which needs
   NTFS and Windows). The Win32 calls themselves run on every host, against a stand-in that returns the codes
   it is told to. The success path of `_load_arcpy` is reached with a stand-in module on `sys.modules`.
   The `if __name__` guard carries `# pragma: no branch`, because its false branch is an import and the
   file is only measured by running it. Code that runs in the child process is not measured by
   coverage, so the worker is also run in process.
-- The self-test prints 351 assertions on Windows with Python 3.13 and 351 on Linux with
+- The self-test prints 362 assertions on Windows with Python 3.13 and 362 on Linux with
   Python 3.12, and the two outputs are identical line for line. No case is skipped. The one
   assertion that reads real access lists with `icacls` is true by construction off Windows, where
   there is no list to read. That is why the count does not change. The self-test also passes when the
